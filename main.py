@@ -20,8 +20,7 @@ def bit_reverse(x, n):
 def geometry(r, c):
     g = GEO_CACHE.get((r, c))
     if g is None:
-        n = r * c
-        full = (1 << n) - 1
+        full = (1 << (r * c)) - 1
         col0 = full // ((1 << c) - 1)
         g = (full, full ^ col0, full ^ (col0 << (c - 1)))
         GEO_CACHE[(r, c)] = g
@@ -51,26 +50,24 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
     steps = 0
     while cur != e:
         if dr >= dc:
-            if dr and grid[cur + roff] != 35:
-                cur += roff
+            o1, o2, g1, g2 = roff, cdir, dr, dc
+        else:
+            o1, o2, g1, g2 = cdir, roff, dc, dr
+        if g1 and grid[cur + o1] != 35:
+            cur += o1
+            steps += 1
+            if o1 == roff:
                 dr -= 1
-                steps += 1
-                continue
-            if dc and grid[cur + cdir] != 35:
-                cur += cdir
+            else:
                 dc -= 1
-                steps += 1
-                continue
-            break
-        if dc and grid[cur + cdir] != 35:
-            cur += cdir
-            dc -= 1
-            steps += 1
             continue
-        if dr and grid[cur + roff] != 35:
-            cur += roff
-            dr -= 1
+        if g2 and grid[cur + o2] != 35:
+            cur += o2
             steps += 1
+            if o2 == roff:
+                dr -= 1
+            else:
+                dc -= 1
             continue
         break
     if cur == e:
@@ -101,7 +98,7 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
     return False
 
 
-def cell_bidi(grid, r, c, s, e):
+def cell_bidi(grid, r, c, s, e, both=True):
     # Bidirectional BFS expanding the smaller frontier per layer.
     # Marks: 0 open, 1 wall, 2 from S, 3 from E. Visited sets
     # first intersect exactly when da + db reaches the true
@@ -117,13 +114,13 @@ def cell_bidi(grid, r, c, s, e):
     fb = [ep]
     da = 0
     db = 0
-    while fa and fb:
-        if len(fa) <= len(fb):
-            da += 1
-            front, own, other = fa, 2, 3
-        else:
+    while fa and (not both or fb):
+        if both and len(fb) < len(fa):
             db += 1
             front, own, other = fb, 3, 2
+        else:
+            da += 1
+            front, own, other = fa, 2, 3
         nxt = []
         append = nxt.append
         met = False
@@ -220,54 +217,21 @@ def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
                 da = 0
             thresh = manhattan - db
         if switch_ok:
-            if da % 16 == 0:
+            if da % 16 == 0 or da == 24:
                 width_sum += fa.bit_count()
                 width_cnt += 1
-            if da == 48 or (da >= 96 and da % 32 == 0):
+            if da == 24 or da == 48 or (da >= 96 and da % 32 == 0):
                 avg_w = width_sum / width_cnt if width_cnt else 99.0
-                if da >= manhattan and avg_w <= 1.6:
+                if avg_w <= 1.6:
                     return cell_bidi(grid, r, c, s, e)
                 if da >= 3 * manhattan and avg_w <= 24.0:
                     return cell_bidi(grid, r, c, s, e)
 
 
 def cell_bfs(grid, r, c, s, e):
-    # BFS on a padded flat grid (0 = open, 1 = wall or visited).
-    st, w = padded_state(grid, r, c)
-    sr, sc = divmod(s, c)
-    er, ec = divmod(e, c)
-    sp = (sr + 1) * w + sc + 1
-    ep = (er + 1) * w + ec + 1
-    st[sp] = 1
-    q = [sp]
-    append = q.append
-    head = 0
-    dist = 0
-    while head < len(q):
-        layer_end = len(q)
-        dist += 1
-        while head < layer_end:
-            cur = q[head]
-            head += 1
-            nb = cur - 1
-            if st[nb] == 0:
-                st[nb] = 1
-                append(nb)
-            nb = cur + 1
-            if st[nb] == 0:
-                st[nb] = 1
-                append(nb)
-            nb = cur - w
-            if st[nb] == 0:
-                st[nb] = 1
-                append(nb)
-            nb = cur + w
-            if st[nb] == 0:
-                st[nb] = 1
-                append(nb)
-        if st[ep]:
-            return dist
-    return -1
+    # One-sided cell BFS: the bidirectional search with the far
+    # frontier held still, so contact returns da alone.
+    return cell_bidi(grid, r, c, s, e, False)
 
 
 def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
