@@ -14,22 +14,17 @@ def bit_reverse(x, n):
         return 0
     y = int.from_bytes(x.to_bytes(bl, "little").translate(REVBYTE)[::-1], "little")
     sh = (bl << 3) - n
-    if sh > 0:
-        return y >> sh
-    if sh < 0:
-        return y << (-sh)
-    return y
+    return y >> sh if sh >= 0 else y << (-sh)
 
 
 def geometry(r, c):
-    key = (r, c)
-    g = GEO_CACHE.get(key)
+    g = GEO_CACHE.get((r, c))
     if g is None:
         n = r * c
         full = (1 << n) - 1
         col0 = full // ((1 << c) - 1)
         g = (full, full ^ col0, full ^ (col0 << (c - 1)))
-        GEO_CACHE[key] = g
+        GEO_CACHE[(r, c)] = g
     return g
 
 
@@ -167,8 +162,11 @@ def cell_bidi(grid, r, c, s, e):
 
 def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
     # Bit-parallel BFS from the endpoint closer to its coordinate
-    # origin, so frontier integers stay small while growing. The
-    # other endpoint first expands in opposite coordinates while
+    # origin, so frontier integers stay small while growing. A few
+    # probe layers run first: a narrow frontier there means this
+    # side's component is small, so the search just continues and
+    # dies or reaches the far endpoint on its own. Otherwise the
+    # far endpoint expands in opposite coordinates while
     # pocket-sized (a walled pocket exhausts there; its visited
     # set then shortens the main search). A narrow frontier on a
     # winding maze hands over to the bidirectional cell search.
@@ -182,35 +180,50 @@ def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
         main_mask, guard_mask = rev, mask
         main_start = n - 1 - hi
         guard_start = lo
-    fb = 1 << guard_start
-    rem_b = guard_mask ^ fb
-    main_bit_guard = 1 << (n - 1 - main_start)
-    db = 0
-    while db < 40:
-        fb = (((fb & nc0) >> 1) | ((fb & ncl) << 1) | (fb >> c) | (fb << c)) & rem_b
-        db += 1
-        if fb & main_bit_guard:
-            return db
-        if not fb:
-            return -1
-        rem_b ^= fb
-        if db % 2 == 0 and fb.bit_count() > 24:
-            break
+    guard_bit = 1 << (n - 1 - guard_start)
     fa = 1 << main_start
     rem_a = main_mask ^ fa
     da = 0
-    thresh = manhattan - db
+    while da < 6:
+        fa = (((fa & nc0) >> 1) | ((fa & ncl) << 1) | (fa >> c) | (fa << c)) & rem_a
+        da += 1
+        if da >= manhattan and fa & guard_bit:
+            return da
+        if not fa:
+            return -1
+        rem_a ^= fa
+    db = 0
     vb = None
+    if fa.bit_count() > 10:
+        fb = 1 << guard_start
+        rem_b = guard_mask ^ fb
+        main_bit_guard = 1 << (n - 1 - main_start)
+        while db < 40:
+            fb = (((fb & nc0) >> 1) | ((fb & ncl) << 1) | (fb >> c) | (fb << c)) & rem_b
+            db += 1
+            if fb & main_bit_guard:
+                return db
+            if not fb:
+                return -1
+            rem_b ^= fb
+            if db % 2 == 0 and fb.bit_count() > 24:
+                break
+        vb = bit_reverse(guard_mask ^ rem_b, n)
+        if fa & vb:
+            # Probe and guard frontiers already meet: replay the
+            # main layers so contact is caught at the exact layer.
+            fa = 1 << main_start
+            rem_a = main_mask ^ fa
+            da = 0
+    thresh = manhattan - db
+    target = vb if vb is not None else guard_bit
     width_sum = 0
     width_cnt = 0
     while True:
         fa = (((fa & nc0) >> 1) | ((fa & ncl) << 1) | (fa >> c) | (fa << c)) & rem_a
         da += 1
-        if da >= thresh:
-            if vb is None:
-                vb = bit_reverse(guard_mask ^ rem_b, n)
-            if fa & vb:
-                return da + db
+        if da >= thresh and fa & target:
+            return da + db
         if not fa:
             return -1
         rem_a ^= fa
@@ -270,9 +283,8 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
     # weighted edges, long straight runs finished by byte search.
     from _heapq import heappush, heappop
     state, w = padded_state(grid, r, c)
-    size = len(state)
     node_mask = (open_mask & ~deg2_mask) | (1 << s) | (1 << e)
-    node_id = [-1] * size
+    node_id = [-1] * len(state)
     nodes = []
     heur = []
     er, ec = divmod(e, c)
@@ -415,7 +427,7 @@ def solve_maze(grid, r, c):
         walls = sample.count(b"#") * 100
         if walls <= len(sample) * 32:
             if monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan,
-                             walls <= len(sample) * 20):
+                             walls > len(sample) * 12):
                 return manhattan
     full, nc0, ncl = geometry(r, c)
     rev = int(grid.translate(TABLE), 2)
