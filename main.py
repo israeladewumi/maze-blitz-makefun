@@ -3,7 +3,8 @@ import sys
 
 TABLE = b"1" * 35 + b"0" + b"1" * 220
 WALL01 = b"\x00" * 35 + b"\x01" + b"\x00" * 220
-REVBYTE = bytes((0,128,64,192,32,160,96,224,16,144,80,208,48,176,112,240,8,136,72,200,40,168,104,232,24,152,88,216,56,184,120,248,4,132,68,196,36,164,100,228,20,148,84,212,52,180,116,244,12,140,76,204,44,172,108,236,28,156,92,220,60,188,124,252,2,130,66,194,34,162,98,226,18,146,82,210,50,178,114,242,10,138,74,202,42,170,106,234,26,154,90,218,58,186,122,250,6,134,70,198,38,166,102,230,22,150,86,214,54,182,118,246,14,142,78,206,46,174,110,238,30,158,94,222,62,190,126,254,1,129,65,193,33,161,97,225,17,145,81,209,49,177,113,241,9,137,73,201,41,169,105,233,25,153,89,217,57,185,121,249,5,133,69,197,37,165,101,229,21,149,85,213,53,181,117,245,13,141,77,205,45,173,109,237,29,157,93,221,61,189,125,253,3,131,67,195,35,163,99,227,19,147,83,211,51,179,115,243,11,139,75,203,43,171,107,235,27,155,91,219,59,187,123,251,7,135,71,199,39,167,103,231,23,151,87,215,55,183,119,247,15,143,79,207,47,175,111,239,31,159,95,223,63,191,127,255))
+REV4 = (0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15)
+REVBYTE = bytes((REV4[i & 15] << 4) | REV4[i >> 4] for i in range(256))
 GEO_CACHE = {}
 
 
@@ -32,12 +33,20 @@ def geometry(r, c):
     return g
 
 
+def padded_state(grid, r, c):
+    # Wall-padded flat grid as a bytearray (1 = wall, 0 = open).
+    w = c + 2
+    padded = bytearray(b"#" * (w * (r + 2)))
+    for row in range(r):
+        start = (row + 1) * w + 1
+        padded[start:start + c] = grid[row * c:(row + 1) * c]
+    return bytearray(padded.translate(WALL01)), w
+
+
 def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
-    # Search only moves that reduce Manhattan distance by 1.
-    # If a path is found its length equals manhattan, hence optimal.
-    # A greedy walk preferring the axis with more distance remaining
-    # settles most cases; a capped depth-first search that explores
-    # the larger remaining delta first covers the rest.
+    # Moves that reduce Manhattan distance by 1 only: a path found
+    # this way has length = manhattan, hence optimal. Greedy walk
+    # first (larger remaining delta preferred), then capped DFS.
     rdir = 1 if er > sr else -1
     cdir = 1 if ec > sc else -1
     roff = rdir * c
@@ -78,54 +87,26 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
         steps += 1
         if steps > cap:
             return False
-        if dr >= dc:
-            if dc:
-                nb = cur + cdir
+        branches = ((cdir, dr, dc - 1, dc), (roff, dr - 1, dc, dr))
+        if dr < dc:
+            branches = branches[::-1]
+        for off, ndr, ndc, guard in branches:
+            if guard:
+                nb = cur + off
                 if grid[nb] != 35 and not seen[nb]:
                     if nb == e:
                         return True
                     seen[nb] = 1
-                    stack.append((nb, dr, dc - 1))
-            if dr:
-                nb = cur + roff
-                if grid[nb] != 35 and not seen[nb]:
-                    if nb == e:
-                        return True
-                    seen[nb] = 1
-                    stack.append((nb, dr - 1, dc))
-        else:
-            if dr:
-                nb = cur + roff
-                if grid[nb] != 35 and not seen[nb]:
-                    if nb == e:
-                        return True
-                    seen[nb] = 1
-                    stack.append((nb, dr - 1, dc))
-            if dc:
-                nb = cur + cdir
-                if grid[nb] != 35 and not seen[nb]:
-                    if nb == e:
-                        return True
-                    seen[nb] = 1
-                    stack.append((nb, dr, dc - 1))
+                    stack.append((nb, ndr, ndc))
     return False
 
 
 def cell_bidi(grid, r, c, s, e):
-    # Bidirectional breadth-first search on a padded flat grid,
-    # expanding the smaller frontier one layer at a time. Mark
-    # bytes: 0 = open and unvisited, 1 = wall, 2 = reached from
-    # S, 3 = reached from E. The first layer whose expansion
-    # touches the other side's marks meets at distance da + db:
-    # visited sets first intersect exactly when da + db reaches
-    # the true distance, so no per-cell distances are stored.
-    w = c + 2
-    size = w * (r + 2)
-    padded = bytearray(b"#" * size)
-    for row in range(r):
-        start = (row + 1) * w + 1
-        padded[start:start + c] = grid[row * c:(row + 1) * c]
-    mark = bytearray(padded.translate(WALL01))
+    # Bidirectional BFS expanding the smaller frontier per layer.
+    # Marks: 0 open, 1 wall, 2 from S, 3 from E. Visited sets
+    # first intersect exactly when da + db reaches the true
+    # distance, so first contact answers da + db.
+    mark, w = padded_state(grid, r, c)
     sr, sc = divmod(s, c)
     er, ec = divmod(e, c)
     sp = (sr + 1) * w + sc + 1
@@ -139,112 +120,68 @@ def cell_bidi(grid, r, c, s, e):
     while fa and fb:
         if len(fa) <= len(fb):
             da += 1
-            nxt = []
-            append = nxt.append
-            met = False
-            for cur in fa:
-                nb = cur - 1
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 2
-                    append(nb)
-                elif m == 3:
-                    met = True
-                nb = cur + 1
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 2
-                    append(nb)
-                elif m == 3:
-                    met = True
-                nb = cur - w
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 2
-                    append(nb)
-                elif m == 3:
-                    met = True
-                nb = cur + w
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 2
-                    append(nb)
-                elif m == 3:
-                    met = True
-            if met:
-                return da + db
-            fa = nxt
+            front, own, other = fa, 2, 3
         else:
             db += 1
-            nxt = []
-            append = nxt.append
-            met = False
-            for cur in fb:
-                nb = cur - 1
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 3
-                    append(nb)
-                elif m == 2:
-                    met = True
-                nb = cur + 1
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 3
-                    append(nb)
-                elif m == 2:
-                    met = True
-                nb = cur - w
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 3
-                    append(nb)
-                elif m == 2:
-                    met = True
-                nb = cur + w
-                m = mark[nb]
-                if m == 0:
-                    mark[nb] = 3
-                    append(nb)
-                elif m == 2:
-                    met = True
-            if met:
-                return da + db
+            front, own, other = fb, 3, 2
+        nxt = []
+        append = nxt.append
+        met = False
+        for cur in front:
+            nb = cur - 1
+            m = mark[nb]
+            if m == 0:
+                mark[nb] = own
+                append(nb)
+            elif m == other:
+                met = True
+            nb = cur + 1
+            m = mark[nb]
+            if m == 0:
+                mark[nb] = own
+                append(nb)
+            elif m == other:
+                met = True
+            nb = cur - w
+            m = mark[nb]
+            if m == 0:
+                mark[nb] = own
+                append(nb)
+            elif m == other:
+                met = True
+            nb = cur + w
+            m = mark[nb]
+            if m == 0:
+                mark[nb] = own
+                append(nb)
+            elif m == other:
+                met = True
+        if met:
+            return da + db
+        if own == 2:
+            fa = nxt
+        else:
             fb = nxt
     return -1
 
 
-def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
-                 nc0, ncl, switch_ok, open_count):
-    # Bit-parallel BFS. The main search expands from the endpoint
-    # closer to its coordinate origin (the low index in normal
-    # coordinates, or the high index in reversed-bit coordinates),
-    # so its frontier integers stay small while they grow. First the
-    # other endpoint expands in the opposite coordinates while its
-    # frontier is pocket-sized: a walled pocket exhausts in that
-    # phase, and the visited set it leaves behind shortens the main
-    # search. The main search may hand over to the bidirectional
-    # cell search when its frontier stays narrow on a winding maze,
-    # where per-layer big-integer work is wasted.
+def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
+    # Bit-parallel BFS from the endpoint closer to its coordinate
+    # origin, so frontier integers stay small while growing. The
+    # other endpoint first expands in opposite coordinates while
+    # pocket-sized (a walled pocket exhausts there; its visited
+    # set then shortens the main search). A narrow frontier on a
+    # winding maze hands over to the bidirectional cell search.
     n = r * c
-    if s < e:
-        lo, hi = s, e
-        lor, loc, hir, hic = sr, sc, er, ec
-    else:
-        lo, hi = e, s
-        lor, loc, hir, hic = er, ec, sr, sc
+    lo, hi = (s, e) if s < e else (e, s)
     if lo <= n - 1 - hi:
         main_mask, guard_mask = mask, rev
         main_start = lo
         guard_start = n - 1 - hi
-        main_rev = False
-        tr, tc = hir, hic
     else:
         main_mask, guard_mask = rev, mask
         main_start = n - 1 - hi
         guard_start = lo
-        main_rev = True
-        tr, tc = lor, loc
     fb = 1 << guard_start
     rem_b = guard_mask ^ fb
     main_bit_guard = 1 << (n - 1 - main_start)
@@ -266,7 +203,6 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
     vb = None
     width_sum = 0
     width_cnt = 0
-    layer_cost = 0.9 + n * 0.00018
     while True:
         fa = (((fa & nc0) >> 1) | ((fa & ncl) << 1) | (fa >> c) | (fa << c)) & rem_a
         da += 1
@@ -286,42 +222,13 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
                 avg_w = width_sum / width_cnt if width_cnt else 99.0
                 if da >= manhattan and avg_w <= 1.6:
                     return cell_bidi(grid, r, c, s, e)
-                if da >= 96 and avg_w <= 128.0:
-                    # Estimate the full distance from how much Manhattan
-                    # progress the frontier has made; hand over when the
-                    # remaining bit-parallel layers cost more than a
-                    # fresh bidirectional cell search.
-                    best_m = 1 << 30
-                    f = fa
-                    while f:
-                        lsb = f & -f
-                        idx = lsb.bit_length() - 1
-                        if main_rev:
-                            idx = n - 1 - idx
-                        rr, cc = divmod(idx, c)
-                        d = abs(rr - tr) + abs(cc - tc)
-                        if d < best_m:
-                            best_m = d
-                        f ^= lsb
-                    progress = manhattan - best_m
-                    if progress > 0:
-                        d_est = da + best_m * da / progress
-                    else:
-                        d_est = da + best_m * 20
-                    if (d_est - da) * layer_cost > open_count * 0.22 + 200.0:
-                        return cell_bidi(grid, r, c, s, e)
+                if da >= 3 * manhattan and avg_w <= 24.0:
+                    return cell_bidi(grid, r, c, s, e)
 
 
 def cell_bfs(grid, r, c, s, e):
-    # Breadth-first search on a padded flat grid. State bytes: 0 = open
-    # and unvisited, 1 = wall or visited.
-    w = c + 2
-    size = w * (r + 2)
-    padded = bytearray(b"#" * size)
-    for row in range(r):
-        start = (row + 1) * w + 1
-        padded[start:start + c] = grid[row * c:(row + 1) * c]
-    st = bytearray(padded.translate(WALL01))
+    # BFS on a padded flat grid (0 = open, 1 = wall or visited).
+    st, w = padded_state(grid, r, c)
     sr, sc = divmod(s, c)
     er, ec = divmod(e, c)
     sp = (sr + 1) * w + sc + 1
@@ -359,18 +266,11 @@ def cell_bfs(grid, r, c, s, e):
 
 
 def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
-    # A* over junction cells. Edges are degree-2 chains, walked only
-    # when an endpoint junction is expanded; straight runs longer
-    # than a few cells are finished with a byte search instead of
-    # stepping cell by cell.
+    # A* over junction cells; degree-2 chains are walked lazily as
+    # weighted edges, long straight runs finished by byte search.
     from _heapq import heappush, heappop
-    w = c + 2
-    size = w * (r + 2)
-    padded = bytearray(b"#" * size)
-    for row in range(r):
-        start = (row + 1) * w + 1
-        padded[start:start + c] = grid[row * c:(row + 1) * c]
-    state = bytearray(padded.translate(WALL01))
+    state, w = padded_state(grid, r, c)
+    size = len(state)
     node_mask = (open_mask & ~deg2_mask) | (1 << s) | (1 << e)
     node_id = [-1] * size
     nodes = []
@@ -434,60 +334,39 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
                         state[cur] = 1
                         run += 1
                         if run == 6:
-                            if dir_off == 1:
-                                i1 = state.find(ONE, cur + 1)
-                                i2 = state.find(TWO, cur + 1)
-                                t = i1 if i2 < 0 or (0 <= i1 < i2) else i2
-                                if t > cur + 1:
-                                    state[cur + 1:t] = ONE * (t - cur - 1)
-                                    steps += t - cur - 1
-                                    cur = t - 1
+                            if dir_off == 1 or dir_off == -1:
+                                if dir_off == 1:
+                                    i1 = state.find(ONE, cur + 1)
+                                    i2 = state.find(TWO, cur + 1)
+                                    t = i1 if i2 < 0 or (0 <= i1 < i2) else i2
+                                    lo_i, hi_i = cur + 1, t
+                                else:
+                                    i1 = state.rfind(ONE, 0, cur)
+                                    i2 = state.rfind(TWO, 0, cur)
+                                    t = i1 if i1 > i2 else i2
+                                    lo_i, hi_i = t + 1, cur
+                                if hi_i > lo_i:
+                                    state[lo_i:hi_i] = ONE * (hi_i - lo_i)
+                                    steps += hi_i - lo_i
+                                    cur = hi_i - 1 if dir_off == 1 else lo_i
                                 if state[t] == 2:
                                     cur = t
                                     steps += 1
                                     break
-                                run = 0
-                            elif dir_off == -1:
-                                i1 = state.rfind(ONE, 0, cur)
-                                i2 = state.rfind(TWO, 0, cur)
-                                t = i1 if i1 > i2 else i2
-                                if t < cur - 1:
-                                    state[t + 1:cur] = ONE * (cur - t - 1)
-                                    steps += cur - t - 1
-                                    cur = t + 1
-                                if state[t] == 2:
-                                    cur = t
-                                    steps += 1
-                                    break
-                                run = 0
-                            elif dir_off == w:
-                                col = state[cur::w]
-                                i1 = col.find(ONE, 1)
-                                i2 = col.find(TWO, 1)
-                                t = i1 if i2 < 0 or (0 <= i1 < i2) else i2
-                                if t > 1:
-                                    state[cur + w:cur + t * w:w] = ONE * (t - 1)
-                                    steps += t - 1
-                                    cur += (t - 1) * w
-                                if col[t] == 2:
-                                    cur += w
-                                    steps += 1
-                                    break
-                                run = 0
                             else:
-                                col = state[cur::-w]
+                                col = state[cur::dir_off]
                                 i1 = col.find(ONE, 1)
                                 i2 = col.find(TWO, 1)
                                 t = i1 if i2 < 0 or (0 <= i1 < i2) else i2
                                 if t > 1:
-                                    state[cur - w:cur - t * w:-w] = ONE * (t - 1)
+                                    state[cur + dir_off:cur + t * dir_off:dir_off] = ONE * (t - 1)
                                     steps += t - 1
-                                    cur -= (t - 1) * w
+                                    cur += (t - 1) * dir_off
                                 if col[t] == 2:
-                                    cur -= w
+                                    cur += dir_off
                                     steps += 1
                                     break
-                                run = 0
+                            run = 0
                         continue
                     if stv == 2:
                         cur = nb
@@ -495,33 +374,16 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
                         break
                     run = 0
                     if dir_off == 1 or dir_off == -1:
-                        nb = cur - w
-                        if state[nb] != 1:
-                            dir_off = -w
-                            cur = nb
-                            steps += 1
-                            if state[cur] == 2:
-                                break
-                            state[cur] = 1
-                            continue
-                        dir_off = w
-                        cur += w
-                        steps += 1
-                        if state[cur] == 2:
-                            break
-                        state[cur] = 1
-                        continue
-                    nb = cur - 1
+                        p1, p2 = -w, w
+                    else:
+                        p1, p2 = -1, 1
+                    nb = cur + p1
                     if state[nb] != 1:
-                        dir_off = -1
+                        dir_off = p1
                         cur = nb
-                        steps += 1
-                        if state[cur] == 2:
-                            break
-                        state[cur] = 1
-                        continue
-                    dir_off = 1
-                    cur += 1
+                    else:
+                        dir_off = p2
+                        cur += p2
                     steps += 1
                     if state[cur] == 2:
                         break
@@ -547,8 +409,7 @@ def solve_maze(grid, r, c):
         return 1
     n = r * c
     if n > 700:
-        # Estimate the open fraction from a middle slice to gate the
-        # monotone attempt; the exact count comes from the mask below.
+        # Gate the monotone attempt on a sampled open fraction.
         mid = n // 2
         sample = grid[mid:mid + 1024]
         walls = sample.count(b"#") * 100
@@ -561,8 +422,7 @@ def solve_maze(grid, r, c):
     mask = bit_reverse(rev, n)
     open_count = mask.bit_count()
     if n <= 700 or open_count * 100 > n * 65:
-        return bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan,
-                            mask, rev, nc0, ncl, False, open_count)
+        return bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, False)
     has_left = (mask << 1) & nc0
     has_right = (mask >> 1) & ncl
     has_up = (mask << c) & full
@@ -570,8 +430,7 @@ def solve_maze(grid, r, c):
     ge3 = ((has_left & has_right & (has_up | has_down))
            | (has_up & has_down & (has_left | has_right)))
     if (open_count - (mask & ge3).bit_count()) * 100 < open_count * 40:
-        return bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan,
-                            mask, rev, nc0, ncl, False, open_count)
+        return bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, False)
     ge2 = ((has_left & has_right) | (has_up & has_down)
            | ((has_left | has_right) & (has_up | has_down)))
     deg2_mask = mask & ge2 & ~ge3
@@ -582,10 +441,8 @@ def solve_maze(grid, r, c):
         return corridor_solve(grid, r, c, s, e, mask, deg2_mask)
     if corridor_count * 100 >= open_count * 85:
         return cell_bfs(grid, r, c, s, e)
-    return bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan,
-                        mask, rev, nc0, ncl,
-                        corridor_count * 100 >= open_count * 40 and n >= 4000,
-                        open_count)
+    return bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl,
+                        corridor_count * 100 >= open_count * 40 and n >= 4000)
 
 
 def solve(data):
