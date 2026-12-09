@@ -35,73 +35,90 @@ def geometry(r, c):
 def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
     # Search only moves that reduce Manhattan distance by 1.
     # If a path is found its length equals manhattan, hence optimal.
+    # A greedy walk preferring the axis with more distance remaining
+    # settles most cases; a capped depth-first search that explores
+    # the larger remaining delta first covers the rest.
     rdir = 1 if er > sr else -1
     cdir = 1 if ec > sc else -1
-    for pref in (0, 1, 2):
-        cur = s
-        cr = sr
-        cc = sc
-        while cur != e:
-            row_first = pref == 1 or (pref == 0 and abs(er - cr) >= abs(ec - cc))
-            moved = False
-            if row_first:
-                if cr != er and grid[cur + rdir * c] != 35:
-                    cur += rdir * c
-                    cr += rdir
-                    moved = True
-                elif cc != ec and grid[cur + cdir] != 35:
-                    cur += cdir
-                    cc += cdir
-                    moved = True
-            else:
-                if cc != ec and grid[cur + cdir] != 35:
-                    cur += cdir
-                    cc += cdir
-                    moved = True
-                elif cr != er and grid[cur + rdir * c] != 35:
-                    cur += rdir * c
-                    cr += rdir
-                    moved = True
-            if not moved:
-                break
-        if cur == e:
-            return True
+    roff = rdir * c
+    cur = s
+    dr = abs(er - sr)
+    dc = abs(ec - sc)
+    while cur != e:
+        if dr >= dc:
+            if dr and grid[cur + roff] != 35:
+                cur += roff
+                dr -= 1
+                continue
+            if dc and grid[cur + cdir] != 35:
+                cur += cdir
+                dc -= 1
+                continue
+            break
+        if dc and grid[cur + cdir] != 35:
+            cur += cdir
+            dc -= 1
+            continue
+        if dr and grid[cur + roff] != 35:
+            cur += roff
+            dr -= 1
+            continue
+        break
+    if cur == e:
+        return True
     if not allow_dfs:
         return False
-    # Depth-first search over monotone moves, with a deterministic cap.
     seen = bytearray(len(grid))
     seen[s] = 1
-    stack = [s]
-    cap = manhattan + 32
+    stack = [(s, abs(er - sr), abs(ec - sc))]
+    cap = manhattan + 16
     steps = 0
     while stack:
-        cur = stack.pop()
+        cur, dr, dc = stack.pop()
         steps += 1
         if steps > cap:
             return False
-        cr, cc = divmod(cur, c)
-        if cc != ec:
-            nb = cur + cdir
-            if grid[nb] != 35 and not seen[nb]:
-                if nb == e:
-                    return True
-                seen[nb] = 1
-                stack.append(nb)
-        if cr != er:
-            nb = cur + rdir * c
-            if grid[nb] != 35 and not seen[nb]:
-                if nb == e:
-                    return True
-                seen[nb] = 1
-                stack.append(nb)
+        if dr >= dc:
+            if dc:
+                nb = cur + cdir
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr, dc - 1))
+            if dr:
+                nb = cur + roff
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr - 1, dc))
+        else:
+            if dr:
+                nb = cur + roff
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr - 1, dc))
+            if dc:
+                nb = cur + cdir
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr, dc - 1))
     return False
 
 
 def cell_bidi(grid, r, c, s, e):
-    # Bidirectional breadth-first search on a padded flat grid, expanding
-    # the smaller frontier one layer at a time. Mark bytes: 0 = open and
-    # unvisited, 1 = wall, 2 = reached from S, 3 = reached from E.
-    from array import array
+    # Bidirectional breadth-first search on a padded flat grid,
+    # expanding the smaller frontier one layer at a time. Mark
+    # bytes: 0 = open and unvisited, 1 = wall, 2 = reached from
+    # S, 3 = reached from E. The first layer whose expansion
+    # touches the other side's marks meets at distance da + db:
+    # visited sets first intersect exactly when da + db reaches
+    # the true distance, so no per-cell distances are stored.
     w = c + 2
     size = w * (r + 2)
     padded = bytearray(b"#" * size)
@@ -109,7 +126,6 @@ def cell_bidi(grid, r, c, s, e):
         start = (row + 1) * w + 1
         padded[start:start + c] = grid[row * c:(row + 1) * c]
     mark = bytearray(padded.translate(WALL01))
-    dist = array("i", bytes(4 * size))
     sr, sc = divmod(s, c)
     er, ec = divmod(e, c)
     sp = (sr + 1) * w + sc + 1
@@ -120,105 +136,82 @@ def cell_bidi(grid, r, c, s, e):
     fb = [ep]
     da = 0
     db = 0
-    best = 1 << 30
     while fa and fb:
         if len(fa) <= len(fb):
             da += 1
-            nd = da
             nxt = []
             append = nxt.append
+            met = False
             for cur in fa:
                 nb = cur - 1
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 2
-                    dist[nb] = nd
                     append(nb)
                 elif m == 3:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur + 1
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 2
-                    dist[nb] = nd
                     append(nb)
                 elif m == 3:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur - w
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 2
-                    dist[nb] = nd
                     append(nb)
                 elif m == 3:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur + w
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 2
-                    dist[nb] = nd
                     append(nb)
                 elif m == 3:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
+            if met:
+                return da + db
             fa = nxt
         else:
             db += 1
-            nd = db
             nxt = []
             append = nxt.append
+            met = False
             for cur in fb:
                 nb = cur - 1
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 3
-                    dist[nb] = nd
                     append(nb)
                 elif m == 2:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur + 1
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 3
-                    dist[nb] = nd
                     append(nb)
                 elif m == 2:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur - w
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 3
-                    dist[nb] = nd
                     append(nb)
                 elif m == 2:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
                 nb = cur + w
                 m = mark[nb]
                 if m == 0:
                     mark[nb] = 3
-                    dist[nb] = nd
                     append(nb)
                 elif m == 2:
-                    cand = nd + dist[nb]
-                    if cand < best:
-                        best = cand
+                    met = True
+            if met:
+                return da + db
             fb = nxt
-        if da + db >= best:
-            return best
-    return best if best < (1 << 30) else -1
+    return -1
 
 
 def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
@@ -256,7 +249,7 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
     rem_b = guard_mask ^ fb
     main_bit_guard = 1 << (n - 1 - main_start)
     db = 0
-    while db < 32:
+    while db < 40:
         fb = (((fb & nc0) >> 1) | ((fb & ncl) << 1) | (fb >> c) | (fb << c)) & rem_b
         db += 1
         if fb & main_bit_guard:
@@ -264,7 +257,7 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
         if not fb:
             return -1
         rem_b ^= fb
-        if fb.bit_count() > 32:
+        if db % 2 == 0 and fb.bit_count() > 24:
             break
     fa = 1 << main_start
     rem_a = main_mask ^ fa
@@ -286,10 +279,10 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
             return -1
         rem_a ^= fa
         if switch_ok:
-            if da % 8 == 0:
+            if da % 16 == 0:
                 width_sum += fa.bit_count()
                 width_cnt += 1
-            if da == 40 or da == 64 or (da >= 96 and da % 32 == 0):
+            if da == 48 or (da >= 96 and da % 32 == 0):
                 avg_w = width_sum / width_cnt if width_cnt else 99.0
                 if da >= manhattan and avg_w <= 1.6:
                     return cell_bidi(grid, r, c, s, e)
@@ -346,28 +339,22 @@ def cell_bfs(grid, r, c, s, e):
             head += 1
             nb = cur - 1
             if st[nb] == 0:
-                if nb == ep:
-                    return dist
                 st[nb] = 1
                 append(nb)
             nb = cur + 1
             if st[nb] == 0:
-                if nb == ep:
-                    return dist
                 st[nb] = 1
                 append(nb)
             nb = cur - w
             if st[nb] == 0:
-                if nb == ep:
-                    return dist
                 st[nb] = 1
                 append(nb)
             nb = cur + w
             if st[nb] == 0:
-                if nb == ep:
-                    return dist
                 st[nb] = 1
                 append(nb)
+        if st[ep]:
+            return dist
     return -1
 
 
@@ -407,11 +394,13 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
     goal = node_id[(e // c + 1) * w + e % c + 1]
     dist = [-1] * nnodes
     dist[start] = 0
-    heap = [(heur[start], 0, start)]
+    heap = [(heur[start] << 28) | start]
     ONE = b"\x01"
     TWO = b"\x02"
     while heap:
-        f, d, u = heappop(heap)
+        key = heappop(heap)
+        u = key & 16383
+        d = (key >> 14) & 16383
         if d != dist[u]:
             continue
         if u == goal:
@@ -544,7 +533,7 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
             nd = d + weight
             if dist[v] < 0 or nd < dist[v]:
                 dist[v] = nd
-                heappush(heap, (nd + heur[v], nd, v))
+                heappush(heap, ((nd + heur[v]) << 28) | (nd << 14) | v)
     return -1
 
 
