@@ -72,7 +72,7 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
     seen = bytearray(len(grid))
     seen[s] = 1
     stack = [s]
-    cap = manhattan + 48
+    cap = manhattan + 32
     steps = 0
     while stack:
         cur = stack.pop()
@@ -223,45 +223,65 @@ def cell_bidi(grid, r, c, s, e):
 
 def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
                  nc0, ncl, switch_ok, open_count):
-    # Bit-parallel BFS from the lower-index endpoint. First expand the
-    # other endpoint in reversed-bit coordinates (its frontier integers
-    # stay small there) while its frontier is pocket-sized: a walled
-    # pocket exhausts in that phase, and the visited set it leaves
-    # behind shortens the main search. The main search may hand over
-    # to the bidirectional cell search when its frontier stays narrow
-    # on a winding maze, where per-layer big-integer work is wasted.
+    # Bit-parallel BFS. The main search expands from the endpoint
+    # closer to its coordinate origin (the low index in normal
+    # coordinates, or the high index in reversed-bit coordinates),
+    # so its frontier integers stay small while they grow. First the
+    # other endpoint expands in the opposite coordinates while its
+    # frontier is pocket-sized: a walled pocket exhausts in that
+    # phase, and the visited set it leaves behind shortens the main
+    # search. The main search may hand over to the bidirectional
+    # cell search when its frontier stays narrow on a winding maze,
+    # where per-layer big-integer work is wasted.
     n = r * c
     if s < e:
         lo, hi = s, e
+        lor, loc, hir, hic = sr, sc, er, ec
     else:
         lo, hi = e, s
-    fb = 1 << (n - 1 - hi)
-    rem_b = rev ^ fb
-    lo_bit_rev = 1 << (n - 1 - lo)
+        lor, loc, hir, hic = er, ec, sr, sc
+    if lo <= n - 1 - hi:
+        main_mask, guard_mask = mask, rev
+        main_start = lo
+        guard_start = n - 1 - hi
+        main_rev = False
+        tr, tc = hir, hic
+    else:
+        main_mask, guard_mask = rev, mask
+        main_start = n - 1 - hi
+        guard_start = lo
+        main_rev = True
+        tr, tc = lor, loc
+    fb = 1 << guard_start
+    rem_b = guard_mask ^ fb
+    main_bit_guard = 1 << (n - 1 - main_start)
     db = 0
-    while db < 40:
+    while db < 32:
         fb = (((fb & nc0) >> 1) | ((fb & ncl) << 1) | (fb >> c) | (fb << c)) & rem_b
         db += 1
-        if fb & lo_bit_rev:
+        if fb & main_bit_guard:
             return db
         if not fb:
             return -1
         rem_b ^= fb
-        if fb.bit_count() > 40:
+        if fb.bit_count() > 32:
             break
-    vb = bit_reverse(rev ^ rem_b, n)
-    fa = 1 << lo
-    rem_a = mask ^ fa
+    fa = 1 << main_start
+    rem_a = main_mask ^ fa
     da = 0
     thresh = manhattan - db
+    vb = None
     width_sum = 0
     width_cnt = 0
     layer_cost = 0.9 + n * 0.00018
     while True:
         fa = (((fa & nc0) >> 1) | ((fa & ncl) << 1) | (fa >> c) | (fa << c)) & rem_a
         da += 1
-        if da >= thresh and fa & vb:
-            return da + db
+        if da >= thresh:
+            if vb is None:
+                vb = bit_reverse(guard_mask ^ rem_b, n)
+            if fa & vb:
+                return da + db
         if not fa:
             return -1
         rem_a ^= fa
@@ -282,8 +302,11 @@ def bitset_solve(grid, r, c, s, e, sr, sc, er, ec, manhattan, mask, rev,
                     f = fa
                     while f:
                         lsb = f & -f
-                        rr, cc = divmod(lsb.bit_length() - 1, c)
-                        d = abs(rr - er) + abs(cc - ec)
+                        idx = lsb.bit_length() - 1
+                        if main_rev:
+                            idx = n - 1 - idx
+                        rr, cc = divmod(idx, c)
+                        d = abs(rr - tr) + abs(cc - tc)
                         if d < best_m:
                             best_m = d
                         f ^= lsb
@@ -540,9 +563,9 @@ def solve_maze(grid, r, c):
         mid = n // 2
         sample = grid[mid:mid + 1024]
         walls = sample.count(b"#") * 100
-        if walls <= len(sample) * 40:
+        if walls <= len(sample) * 32:
             if monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan,
-                             walls <= len(sample) * 18):
+                             walls <= len(sample) * 20):
                 return manhattan
     full, nc0, ncl = geometry(r, c)
     rev = int(grid.translate(TABLE), 2)
