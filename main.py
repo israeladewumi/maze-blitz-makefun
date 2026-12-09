@@ -1,5 +1,4 @@
-import os
-import sys
+import os, sys
 
 TABLE = b"1" * 35 + b"0" + b"1" * 220
 WALL01 = b"\x00" * 35 + b"\x01" + b"\x00" * 220
@@ -15,16 +14,6 @@ def bit_reverse(x, n):
     y = int.from_bytes(x.to_bytes(bl, "little").translate(REVBYTE)[::-1], "little")
     sh = (bl << 3) - n
     return y >> sh if sh >= 0 else y << (-sh)
-
-
-def geometry(r, c):
-    g = GEO_CACHE.get((r, c))
-    if g is None:
-        full = (1 << (r * c)) - 1
-        col0 = full // ((1 << c) - 1)
-        g = (full, full ^ col0, full ^ (col0 << (c - 1)))
-        GEO_CACHE[(r, c)] = g
-    return g
 
 
 def padded_state(grid, r, c):
@@ -55,18 +44,14 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
         if g1 and grid[cur + o1] != 35:
             cur += o1
             steps += 1
-            if o1 == roff:
-                dr -= 1
-            else:
-                dc -= 1
+            dr -= o1 == roff
+            dc -= o1 == cdir
             continue
         if g2 and grid[cur + o2] != 35:
             cur += o2
             steps += 1
-            if o2 == roff:
-                dr -= 1
-            else:
-                dc -= 1
+            dr -= o2 == roff
+            dc -= o2 == cdir
             continue
         break
     if cur == e:
@@ -84,23 +69,35 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
         if steps > cap:
             return False
         if dr >= dc:
-            o1, o2 = roff, cdir
+            if dc:
+                nb = cur + cdir
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr, dc - 1))
+            if dr:
+                nb = cur + roff
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr - 1, dc))
         else:
-            o1, o2 = cdir, roff
-        if dc if o2 == cdir else dr:
-            nb = cur + o2
-            if grid[nb] != 35 and not seen[nb]:
-                if nb == e:
-                    return True
-                seen[nb] = 1
-                stack.append((nb, dr - (o2 == roff), dc - (o2 == cdir)))
-        if dr if o1 == roff else dc:
-            nb = cur + o1
-            if grid[nb] != 35 and not seen[nb]:
-                if nb == e:
-                    return True
-                seen[nb] = 1
-                stack.append((nb, dr - (o1 == roff), dc - (o1 == cdir)))
+            if dr:
+                nb = cur + roff
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr - 1, dc))
+            if dc:
+                nb = cur + cdir
+                if grid[nb] != 35 and not seen[nb]:
+                    if nb == e:
+                        return True
+                    seen[nb] = 1
+                    stack.append((nb, dr, dc - 1))
     return False
 
 
@@ -236,28 +233,23 @@ def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
                 rem_b ^= fb
                 if db % 2 == 0 and fb.bit_count() > 24:
                     break
-            target = bit_reverse(guard_mask ^ rem_b, n)
-            if fa & target:
-                fa = 1 << main_start
-                rem_a = main_mask ^ fa
-                da = 0
-            thresh = manhattan - db
-        if switch_ok:
-            if da % 16 == 0 or da == 24:
-                width_sum += fa.bit_count()
-                width_cnt += 1
-            if da == 24 or da == 48 or (da >= 96 and da % 32 == 0):
-                avg_w = width_sum / width_cnt if width_cnt else 99.0
-                if avg_w <= 1.6:
-                    return cell_bidi(grid, r, c, s, e)
-                if da >= 3 * manhattan and avg_w <= 24.0:
-                    return cell_bidi(grid, r, c, s, e)
-
-
-def cell_bfs(grid, r, c, s, e):
-    # One-sided cell BFS: the bidirectional search with the far
-    # frontier held still, so contact returns da alone.
-    return cell_bidi(grid, r, c, s, e, False)
+            if db >= 3:
+                target = bit_reverse(guard_mask ^ rem_b, n)
+                if fa & target:
+                    fa = 1 << main_start
+                    rem_a = main_mask ^ fa
+                    da = 0
+                thresh = manhattan - db
+            else:
+                db = 0
+        if switch_ok and (da == 24 or da == 48 or (da >= 96 and da % 32 == 0)):
+            width_sum += fa.bit_count()
+            width_cnt += 1
+            avg_w = width_sum / width_cnt
+            if avg_w <= 1.6:
+                return cell_bidi(grid, r, c, s, e)
+            if da >= 3 * manhattan and avg_w <= 24.0:
+                return cell_bidi(grid, r, c, s, e)
 
 
 def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
@@ -392,7 +384,13 @@ def solve_maze(grid, r, c):
             if monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan,
                              walls > len(sample) * 25):
                 return manhattan
-    full, nc0, ncl = geometry(r, c)
+    geo = GEO_CACHE.get((r, c))
+    if geo is None:
+        full = (1 << n) - 1
+        col0 = full // ((1 << c) - 1)
+        geo = (full, full ^ col0, full ^ (col0 << (c - 1)))
+        GEO_CACHE[(r, c)] = geo
+    full, nc0, ncl = geo
     rev = int(grid.translate(TABLE), 2)
     mask = bit_reverse(rev, n)
     open_count = mask.bit_count()
@@ -404,7 +402,8 @@ def solve_maze(grid, r, c):
         has_down = mask >> c
         ge3 = ((has_left & has_right & (has_up | has_down))
                | (has_up & has_down & (has_left | has_right)))
-        if (open_count - (mask & ge3).bit_count()) * 100 >= open_count * 40:
+        bound = (open_count - (mask & ge3).bit_count()) * 100
+        if bound >= open_count * 85:
             ge2 = ((has_left & has_right) | (has_up & has_down)
                    | ((has_left | has_right) & (has_up | has_down)))
             deg2_mask = mask & ge2 & ~ge3
@@ -414,8 +413,10 @@ def solve_maze(grid, r, c):
                     and (open_count - corridor_count) * 100 <= open_count * 8):
                 return corridor_solve(grid, r, c, s, e, mask, deg2_mask)
             if corridor_count * 100 >= open_count * 85:
-                return cell_bfs(grid, r, c, s, e)
+                return cell_bidi(grid, r, c, s, e, False)
             switch_ok = corridor_count * 100 >= open_count * 40 and n >= 4000
+        elif bound >= open_count * 40:
+            switch_ok = n >= 4000
     return bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok)
 
 
