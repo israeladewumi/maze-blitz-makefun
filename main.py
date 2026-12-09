@@ -32,8 +32,7 @@ def padded_state(grid, r, c):
     w = c + 2
     padded = bytearray(b"#" * (w * (r + 2)))
     for row in range(r):
-        start = (row + 1) * w + 1
-        padded[start:start + c] = grid[row * c:(row + 1) * c]
+        padded[(row + 1) * w + 1:(row + 1) * w + 1 + c] = grid[row * c:(row + 1) * c]
     return bytearray(padded.translate(WALL01)), w
 
 
@@ -120,8 +119,7 @@ def cell_bidi(grid, r, c, s, e, both=True):
         mark[ep] = 3
     fa = [sp]
     fb = [ep]
-    da = 0
-    db = 0
+    da = db = 0
     while fa and (not both or fb):
         if both and len(fb) < len(fa):
             db += 1
@@ -215,8 +213,7 @@ def bitset_solve(grid, r, c, s, e, manhattan, mask, rev, nc0, ncl, switch_ok):
     db = 0
     target = 1 << (n - 1 - guard_start)
     thresh = manhattan
-    width_sum = 0
-    width_cnt = 0
+    width_sum = width_cnt = 0
     while True:
         fa = (((fa & nc0) >> 1) | ((fa & ncl) << 1) | (fa >> c) | (fa << c)) & rem_a
         da += 1
@@ -292,8 +289,7 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
     dist = [-1] * nnodes
     dist[start] = 0
     heap = [(heur[start] << 28) | start]
-    ONE = b"\x01"
-    TWO = b"\x02"
+    ONE, TWO = b"\x01", b"\x02"
     while heap:
         key = heappop(heap)
         u = key & 16383
@@ -355,10 +351,7 @@ def corridor_solve(grid, r, c, s, e, open_mask, deg2_mask):
                         steps += 1
                         break
                     run = 0
-                    if dir_off == 1 or dir_off == -1:
-                        p1, p2 = -w, w
-                    else:
-                        p1, p2 = -1, 1
+                    p1, p2 = (-w, w) if dir_off in (1, -1) else (-1, 1)
                     nb = cur + p1
                     if state[nb] != 1:
                         dir_off = p1
@@ -445,14 +438,13 @@ def solve(data):
 
 
 def main():
-    in_dir = "/input"
     name = None
-    if os.path.isdir(in_dir):
-        names = os.listdir(in_dir)
+    if os.path.isdir("/input"):
+        names = os.listdir("/input")
         if names:
             name = sorted(names)[0]
     if name is not None:
-        with open(os.path.join(in_dir, name), "rb") as fh:
+        with open(os.path.join("/input", name), "rb") as fh:
             data = fh.read()
         result = solve(data)
         stem = name[:-3] if name.endswith(".in") else name
