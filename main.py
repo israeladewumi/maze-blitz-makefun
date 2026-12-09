@@ -77,24 +77,31 @@ def monotone_path(grid, c, s, e, sr, sc, er, ec, manhattan, allow_dfs):
     seen = bytearray(len(grid))
     seen[s] = 1
     stack = [(s, abs(er - sr), abs(ec - sc))]
-    cap = manhattan + 16
+    cap = manhattan + 96
     steps = 0
     while stack:
         cur, dr, dc = stack.pop()
         steps += 1
         if steps > cap:
             return False
-        branches = ((cdir, dr, dc - 1, dc), (roff, dr - 1, dc, dr))
-        if dr < dc:
-            branches = branches[::-1]
-        for off, ndr, ndc, guard in branches:
-            if guard:
-                nb = cur + off
-                if grid[nb] != 35 and not seen[nb]:
-                    if nb == e:
-                        return True
-                    seen[nb] = 1
-                    stack.append((nb, ndr, ndc))
+        if dr >= dc:
+            o1, o2 = roff, cdir
+        else:
+            o1, o2 = cdir, roff
+        if dc if o2 == cdir else dr:
+            nb = cur + o2
+            if grid[nb] != 35 and not seen[nb]:
+                if nb == e:
+                    return True
+                seen[nb] = 1
+                stack.append((nb, dr - (o2 == roff), dc - (o2 == cdir)))
+        if dr if o1 == roff else dc:
+            nb = cur + o1
+            if grid[nb] != 35 and not seen[nb]:
+                if nb == e:
+                    return True
+                seen[nb] = 1
+                stack.append((nb, dr - (o1 == roff), dc - (o1 == cdir)))
     return False
 
 
@@ -109,7 +116,8 @@ def cell_bidi(grid, r, c, s, e, both=True):
     sp = (sr + 1) * w + sc + 1
     ep = (er + 1) * w + ec + 1
     mark[sp] = 2
-    mark[ep] = 3
+    if both:
+        mark[ep] = 3
     fa = [sp]
     fb = [ep]
     da = 0
@@ -123,38 +131,59 @@ def cell_bidi(grid, r, c, s, e, both=True):
             front, own, other = fa, 2, 3
         nxt = []
         append = nxt.append
-        met = False
-        for cur in front:
-            nb = cur - 1
-            m = mark[nb]
-            if m == 0:
-                mark[nb] = own
-                append(nb)
-            elif m == other:
-                met = True
-            nb = cur + 1
-            m = mark[nb]
-            if m == 0:
-                mark[nb] = own
-                append(nb)
-            elif m == other:
-                met = True
-            nb = cur - w
-            m = mark[nb]
-            if m == 0:
-                mark[nb] = own
-                append(nb)
-            elif m == other:
-                met = True
-            nb = cur + w
-            m = mark[nb]
-            if m == 0:
-                mark[nb] = own
-                append(nb)
-            elif m == other:
-                met = True
-        if met:
-            return da + db
+        if both:
+            met = False
+            for cur in front:
+                nb = cur - 1
+                m = mark[nb]
+                if m == 0:
+                    mark[nb] = own
+                    append(nb)
+                elif m == other:
+                    met = True
+                nb = cur + 1
+                m = mark[nb]
+                if m == 0:
+                    mark[nb] = own
+                    append(nb)
+                elif m == other:
+                    met = True
+                nb = cur - w
+                m = mark[nb]
+                if m == 0:
+                    mark[nb] = own
+                    append(nb)
+                elif m == other:
+                    met = True
+                nb = cur + w
+                m = mark[nb]
+                if m == 0:
+                    mark[nb] = own
+                    append(nb)
+                elif m == other:
+                    met = True
+            if met:
+                return da + db
+        else:
+            for cur in front:
+                nb = cur - 1
+                if mark[nb] == 0:
+                    mark[nb] = 2
+                    append(nb)
+                nb = cur + 1
+                if mark[nb] == 0:
+                    mark[nb] = 2
+                    append(nb)
+                nb = cur - w
+                if mark[nb] == 0:
+                    mark[nb] = 2
+                    append(nb)
+                nb = cur + w
+                if mark[nb] == 0:
+                    mark[nb] = 2
+                    append(nb)
+            if mark[ep]:
+                return da
         if own == 2:
             fa = nxt
         else:
